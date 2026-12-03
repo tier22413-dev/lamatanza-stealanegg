@@ -1,5 +1,5 @@
 --!nonstrict
--- 00_compat.lua - Potassium & Luau compatibility layer + config + state
+-- 00_compat.lua - Potassium & Luau compatibility layer + BAC-safe config + state
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local M = {}
@@ -92,30 +92,6 @@ function M.mountGui(gui)
     return nil
 end
 
-function M.touchPart(targetPart, rootPart)
-    if not targetPart or not rootPart then return false end
-    if type(firetouchinterest) == "function" then
-        local ok1 = pcall(firetouchinterest, targetPart, rootPart, 0)
-        pcall(firetouchinterest, targetPart, rootPart, 1)
-        if ok1 then return true end
-    end
-    return false
-end
-
-function M.triggerPrompt(prompt)
-    if not prompt then return false end
-    if type(fireproximityprompt) == "function" then
-        local ok = pcall(fireproximityprompt, prompt)
-        if ok then return true end
-    end
-    local okH = pcall(function()
-        prompt:InputHoldBegin()
-        task.wait(math.min(prompt.HoldDuration or 0.1, 0.35))
-        prompt:InputHoldEnd()
-    end)
-    return okH
-end
-
 function M.hasDrawingImmediate()
     return type(DrawingImmediate) == "table" and type(DrawingImmediate.GetPaint) == "function"
 end
@@ -139,8 +115,7 @@ function M.saveConfig(name, cfg)
     end
     local okE, json = pcall(function() return http:JSONEncode(cfg) end)
     if not okE or type(json) ~= "string" then return false end
-    local okW = pcall(writefile, cfgPath(name), json)
-    return okW
+    return pcall(writefile, cfgPath(name), json)
 end
 
 function M.loadConfig(name, targetCfg)
@@ -177,60 +152,49 @@ function M.defaultConfig()
         menu_visible = true,
         hotkey = "RightShift",
 
-        -- EGGS tab
+        -- EGGS (BAC-Safe: all start OFF, pure Humanoid:MoveTo navigation)
         auto_steal = false,
         steal_min_rarity = "Rare",
         steal_mutations_only = false,
         steal_min_scale = 0,
         steal_area_filter = "ALL",
-        steal_delay = 0.25,
+        dodge_guards = true,
         auto_place_eggs = false,
         auto_hatch_eggs = false,
 
-        -- BASE tab
-        auto_collect_coins = false,
-        auto_away_collect = true,
+        -- BASE
+        auto_away_collect = false,
         auto_treadmill = false,
         auto_wear_best = false,
-        wear_best_interval = 8,
+        wear_best_interval = 12,
         auto_upgrade_base = false,
         auto_upgrade_treadmill = false,
         cash_reserve = 0,
 
-        -- VISUALS tab
-        esp_eggs = true,
+        -- VISUALS
+        esp_eggs = false,
         esp_min_rarity = "Rare",
         esp_mutations_only = false,
         esp_max_distance = 5000,
-        esp_guards = false,
         show_watermark = true,
-
-        -- PLAYER tab
-        walkspeed_enabled = false,
-        walkspeed_value = 300,
-        jumppower_enabled = false,
-        jumppower_value = 80,
-        fly_enabled = false,
-        fly_speed = 180,
-        noclip = false,
-        anti_afk = true,
     }
 end
 
 function M.createState()
     return {
         running = true,
+        moveCancelToken = 0,
         cfg = M.defaultConfig(),
         connections = {},
         cleanupFns = {},
         runtime = {
-            status = "Idle",
+            status = "Idle (BAC-Safe Mode)",
             lastEggAction = "-",
             eggsStolen = 0,
             eggsHatched = 0,
             money = 0,
             moneyPerSec = 0,
-            speedPower = 0,
+            speedPower = "0",
             localSlot = nil,
             fieldEggCount = 0,
             ownedEggCount = 0,

@@ -1,74 +1,15 @@
 --!nonstrict
--- 03_base.lua - Auto Collect Coins, Treadmill, WearBest, Base/Treadmill Upgrades
+-- 03_base.lua - BAC-Safe Away Collect, Treadmill, WearBest & Upgrades (NO remote touch abuse)
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function createBaseModule(Compat, State, Game)
     local B = {}
 
-    local Workspace = Compat.service("Workspace")
-    local lastCollectAt = 0
     local lastAwayAt = 0
     local lastWearBestAt = 0
     local lastUpgradeAt = 0
     local lastTreadmillAt = 0
     local treadmillActive = false
-
-    local SKIP_TOUCH_PARENTS = {
-        PlotUpgrade = true,
-        TreadmillUpgrade = true,
-        EventBoard = true,
-        TreadmillBottom = true,
-    }
-
-    local function isInsideUpgradeOrBoard(inst)
-        local p = inst.Parent
-        while p and p ~= Workspace do
-            if SKIP_TOUCH_PARENTS[p.Name] then
-                return true
-            end
-            p = p.Parent
-        end
-        return false
-    end
-
-    function B.collectCoinsNow()
-        local _, hrp = Game.getCharAndRoot()
-        local plot = Game.getMyPlot()
-        if not hrp or not plot then return 0 end
-
-        local touched = 0
-        for _, d in ipairs(plot:GetDescendants()) do
-            if d:IsA("TouchTransmitter") and d.Parent and d.Parent:IsA("BasePart") then
-                if not isInsideUpgradeOrBoard(d.Parent) then
-                    if Compat.touchPart(d.Parent, hrp) then
-                        touched = touched + 1
-                    end
-                end
-            end
-        end
-
-        -- Also check ClientRenderedAssets / ActivePets touch pads inside our PetArea X/Z bounds
-        local pa = Game.getPetAreaPart(plot)
-        if pa then
-            local lp = Game.getLocalPlayer()
-            local uidPrefix = lp and (tostring(lp.UserId) .. "_") or ""
-            local cra = Workspace:FindFirstChild("ClientRenderedAssets")
-            if cra then
-                for _, item in ipairs(cra:GetChildren()) do
-                    if uidPrefix ~= "" and string.sub(item.Name, 1, #uidPrefix) == uidPrefix then
-                        for _, d in ipairs(item:GetDescendants()) do
-                            if d:IsA("TouchTransmitter") and d.Parent and d.Parent:IsA("BasePart") then
-                                if Compat.touchPart(d.Parent, hrp) then
-                                    touched = touched + 1
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        return touched
-    end
 
     function B.collectAwayEarnings()
         local rem = Game.Remotes()
@@ -108,9 +49,20 @@ local function createBaseModule(Compat, State, Game)
             B.stopTreadmill()
             return
         end
+        if treadmillActive then return end
+
         local now = os.clock()
-        if (now - lastTreadmillAt) < 3.5 then return end
+        if (now - lastTreadmillAt) < 5.0 then return end
         lastTreadmillAt = now
+
+        -- Walk near our TreadmillBottom before invoking AskWearStill
+        local plot = Game.getMyPlot()
+        local tb = plot and plot:FindFirstChild("TreadmillBottom")
+        local _, hrp = Game.getCharAndRoot()
+        if tb and tb:IsA("BasePart") and hrp and (hrp.Position - tb.Position).Magnitude > 14 then
+            Game.walkRoute(tb.Position + Vector3.new(0, 2, 0), 8, false)
+        end
+
         if rem.Treadmill.AskWearStill then
             local ok, res = pcall(function()
                 return rem.Treadmill.AskWearStill:InvokeServer()
@@ -177,24 +129,19 @@ local function createBaseModule(Compat, State, Game)
         local now = os.clock()
         B.refreshRuntimeStats()
 
-        if cfg.auto_collect_coins and (now - lastCollectAt) >= 1.0 then
-            lastCollectAt = now
-            B.collectCoinsNow()
-        end
-
-        if cfg.auto_away_collect and (now - lastAwayAt) >= 5.0 then
+        if cfg.auto_away_collect and (now - lastAwayAt) >= 8.0 then
             lastAwayAt = now
             B.collectAwayEarnings()
         end
 
         treadmillStep(cfg.auto_treadmill)
 
-        if cfg.auto_wear_best and (now - lastWearBestAt) >= math.max(2, tonumber(cfg.wear_best_interval) or 8) then
+        if cfg.auto_wear_best and (now - lastWearBestAt) >= math.max(5, tonumber(cfg.wear_best_interval) or 12) then
             lastWearBestAt = now
             B.wearBestNow()
         end
 
-        if (cfg.auto_upgrade_base or cfg.auto_upgrade_treadmill) and (now - lastUpgradeAt) >= 1.5 then
+        if (cfg.auto_upgrade_base or cfg.auto_upgrade_treadmill) and (now - lastUpgradeAt) >= 2.0 then
             lastUpgradeAt = now
             local data = Game.getSaveData()
             if data then

@@ -1,5 +1,5 @@
 --!nonstrict
--- 05_ui.lua - LA MATANZA GameSense/Skeet UI for Steal An Egg
+-- 05_ui.lua - Single-ScreenGui LA MATANZA GameSense/Skeet UI (BAC-Safe)
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function createUi(Compat, State, Game, Actions)
@@ -7,10 +7,8 @@ local function createUi(Compat, State, Game, Actions)
     local Workspace = Compat.service("Workspace")
     local cfg = State.cfg
 
-    local prev = Compat.findExistingGui("LaMatanza_SAE_UI")
+    local prev = Compat.findExistingGui("LM_Overlay_Root")
     if prev then pcall(function() prev:Destroy() end) end
-    local prevPill = Compat.findExistingGui("LaMatanza_SAE_Pill")
-    if prevPill then pcall(function() prevPill:Destroy() end) end
 
     local LIME = Color3.fromRGB(123, 194, 21)
     local BG_MAIN = Color3.fromRGB(20, 20, 20)
@@ -21,7 +19,7 @@ local function createUi(Compat, State, Game, Actions)
     local TXT_DIM = Color3.fromRGB(155, 155, 155)
 
     local gui = Instance.new("ScreenGui")
-    gui.Name = "LaMatanza_SAE_UI"
+    gui.Name = "LM_Overlay_Root"
     gui.ResetOnSpawn = false
     gui.IgnoreGuiInset = true
     gui.DisplayOrder = 100000
@@ -40,7 +38,6 @@ local function createUi(Compat, State, Game, Actions)
     main.BorderColor3 = BORDER
     main.Parent = gui
 
-    -- Rainbow Skeet top bar
     local topBar = Instance.new("Frame")
     topBar.Size = UDim2.new(1, 0, 0, 3)
     topBar.BorderSizePixel = 0
@@ -54,7 +51,6 @@ local function createUi(Compat, State, Game, Actions)
     })
     grad.Parent = topBar
 
-    -- Header (draggable)
     local header = Instance.new("Frame")
     header.Position = UDim2.fromOffset(0, 3)
     header.Size = UDim2.new(1, 0, 0, 30)
@@ -70,7 +66,7 @@ local function createUi(Compat, State, Game, Actions)
     title.TextSize = 13
     title.TextXAlignment = Enum.TextXAlignment.Left
     title.TextColor3 = LIME
-    title.Text = "LA MATANZA // dev h4h4hh4h4hh4  |  STEAL AN EGG"
+    title.Text = "LA MATANZA // STEAL AN EGG (BAC-SAFE)"
     title.Parent = header
 
     local closeBtn = Instance.new("TextButton")
@@ -84,7 +80,6 @@ local function createUi(Compat, State, Game, Actions)
     closeBtn.Text = "X"
     closeBtn.Parent = header
 
-    -- Dragging logic
     do
         local dragging, dragStart, startPos = false, Vector2.zero, main.Position
         header.InputBegan:Connect(function(inp)
@@ -107,7 +102,6 @@ local function createUi(Compat, State, Game, Actions)
         end))
     end
 
-    -- Tab bar
     local tabBar = Instance.new("Frame")
     tabBar.Position = UDim2.fromOffset(0, 33)
     tabBar.Size = UDim2.new(1, 0, 0, 28)
@@ -137,16 +131,13 @@ local function createUi(Compat, State, Game, Actions)
     statusLbl.TextSize = 11
     statusLbl.TextXAlignment = Enum.TextXAlignment.Left
     statusLbl.TextColor3 = TXT_DIM
-    statusLbl.Text = "Ready"
+    statusLbl.Text = "BAC-Safe Mode Ready"
     statusLbl.Parent = main
 
-    local pages = {}
-    local tabBtns = {}
+    local pages, tabBtns = {}, {}
 
     local function selectTab(name)
-        for tName, page in pairs(pages) do
-            page.Visible = (tName == name)
-        end
+        for tName, page in pairs(pages) do page.Visible = (tName == name) end
         for tName, btn in pairs(tabBtns) do
             btn.TextColor3 = (tName == name) and LIME or TXT_DIM
             btn.BackgroundColor3 = (tName == name) and BG_MAIN or BG_PANEL
@@ -230,9 +221,7 @@ local function createUi(Compat, State, Game, Actions)
         lbl.Text = label
         lbl.Parent = row
 
-        local function sync()
-            box.BackgroundColor3 = cfg[key] and LIME or BG_PANEL
-        end
+        local function sync() box.BackgroundColor3 = cfg[key] and LIME or BG_PANEL end
         sync()
         row.MouseButton1Click:Connect(function()
             cfg[key] = not cfg[key]
@@ -252,9 +241,7 @@ local function createUi(Compat, State, Game, Actions)
         row.TextColor3 = TXT
         row.Parent = parent
 
-        local function sync()
-            row.Text = "  " .. label .. ": " .. tostring(cfg[key])
-        end
+        local function sync() row.Text = "  " .. label .. ": " .. tostring(cfg[key]) end
         sync()
         row.MouseButton1Click:Connect(function()
             local opts = type(options) == "function" and options() or options
@@ -307,9 +294,7 @@ local function createUi(Compat, State, Game, Actions)
         plus.Text = "+"
         plus.Parent = row
 
-        local function sync()
-            lbl.Text = label .. ": " .. tostring(cfg[key])
-        end
+        local function sync() lbl.Text = label .. ": " .. tostring(cfg[key]) end
         sync()
         minus.MouseButton1Click:Connect(function()
             cfg[key] = math.clamp((tonumber(cfg[key]) or 0) - step, minV, maxV)
@@ -337,12 +322,13 @@ local function createUi(Compat, State, Game, Actions)
     local tabEggs = makeTab("EGGS")
     local tabBase = makeTab("BASE")
     local tabVis = makeTab("VISUALS")
-    local tabPlr = makeTab("PLAYER")
+    local tabNav = makeTab("NAV")
     local tabCfg = makeTab("CONFIG")
 
     -- EGGS TAB
-    addSection(tabEggs, "Auto Steal Field Eggs")
+    addSection(tabEggs, "Legit Walk Auto Steal (BAC-Safe)")
     addToggle(tabEggs, "Auto Steal Matching Eggs", "auto_steal")
+    addToggle(tabEggs, "Dodge Guards While Walking", "dodge_guards")
     addCycle(tabEggs, "Min Rarity", "steal_min_rarity", Game.RARITY_LIST)
     addToggle(tabEggs, "Only Mutated Eggs", "steal_mutations_only")
     addStepper(tabEggs, "Min Scale", "steal_min_scale", 0.5, 0, 20)
@@ -354,25 +340,24 @@ local function createUi(Compat, State, Game, Actions)
     addSection(tabEggs, "Base Incubator")
     addToggle(tabEggs, "Auto Place Unplaced Eggs", "auto_place_eggs")
     addToggle(tabEggs, "Auto Hatch Ready Eggs", "auto_hatch_eggs")
-    addButton(tabEggs, "Steal Best Egg Now", false, Actions.stealBestNow)
+    addButton(tabEggs, "Walk & Steal Best Egg Now", false, Actions.stealBestNow)
     addButton(tabEggs, "Place 1 Egg Now", false, Actions.placeOneNow)
     addButton(tabEggs, "Hatch Ready Eggs Now", false, Actions.hatchNow)
 
     -- BASE TAB
     addSection(tabBase, "Money & Pets")
-    addToggle(tabBase, "Auto Collect Plot Coins", "auto_collect_coins")
     addToggle(tabBase, "Auto Collect Offline Money", "auto_away_collect")
     addToggle(tabBase, "Auto Equip Best Pets (WearBest)", "auto_wear_best")
-    addStepper(tabBase, "WearBest Interval (s)", "wear_best_interval", 2, 2, 60)
+    addStepper(tabBase, "WearBest Interval (s)", "wear_best_interval", 2, 5, 60)
     addSection(tabBase, "Speed & Upgrades")
     addToggle(tabBase, "Auto Train Treadmill", "auto_treadmill", function(on)
         if not on then Actions.stopTreadmill() end
     end)
     addToggle(tabBase, "Auto Upgrade Base", "auto_upgrade_base")
     addToggle(tabBase, "Auto Upgrade Treadmill", "auto_upgrade_treadmill")
-    addButton(tabBase, "Collect Coins Now", false, Actions.collectNow)
+    addButton(tabBase, "Collect Offline Money Now", false, Actions.collectAwayNow)
     addButton(tabBase, "Equip Best Pets Now", false, Actions.wearBestNow)
-    addButton(tabBase, "Teleport To My Plot", false, Actions.tpMyPlot)
+    addButton(tabBase, "Walk To My Plot", false, Actions.walkMyPlot)
 
     -- VISUALS TAB
     addSection(tabVis, "Field Egg ESP")
@@ -382,20 +367,13 @@ local function createUi(Compat, State, Game, Actions)
     addStepper(tabVis, "ESP Max Distance", "esp_max_distance", 500, 500, 15000)
     addToggle(tabVis, "Show Watermark", "show_watermark")
 
-    -- PLAYER TAB
-    addSection(tabPlr, "Movement & Utility")
-    addToggle(tabPlr, "Override WalkSpeed", "walkspeed_enabled")
-    addStepper(tabPlr, "WalkSpeed", "walkspeed_value", 50, 16, 2000)
-    addToggle(tabPlr, "Override JumpPower", "jumppower_enabled")
-    addStepper(tabPlr, "JumpPower", "jumppower_value", 10, 50, 400)
-    addToggle(tabPlr, "Fly (WASD + Space/Ctrl)", "fly_enabled")
-    addStepper(tabPlr, "Fly Speed", "fly_speed", 30, 30, 1000)
-    addToggle(tabPlr, "Noclip", "noclip")
-    addToggle(tabPlr, "Anti-AFK", "anti_afk")
-    addSection(tabPlr, "Biome Teleports")
+    -- NAV TAB (Safe Humanoid:MoveTo routes — zero instant CFrame snaps)
+    addSection(tabNav, "Safe Walk Navigation")
+    addButton(tabNav, "STOP WALKING NOW", true, Actions.stopWalking)
+    addButton(tabNav, "Walk -> My Plot", false, Actions.walkMyPlot)
     for _, area in ipairs(Game.getAreasList()) do
-        addButton(tabPlr, "TP -> " .. area.name, false, function()
-            Game.teleportTo(CFrame.new(area.pos + Vector3.new(0, 6, 0)))
+        addButton(tabNav, "Walk -> " .. area.name, false, function()
+            Game.walkRoute(area.pos + Vector3.new(0, 2, 0), 8, cfg.dodge_guards)
         end)
     end
 
@@ -411,11 +389,7 @@ local function createUi(Compat, State, Game, Actions)
     end)
     addButton(tabCfg, "UNLOAD SCRIPT COMPLETELY", true, Actions.unload)
 
-    -- Floating [LM] MENU pill (mobile + quick toggle)
-    local pillGui = Instance.new("ScreenGui")
-    pillGui.Name = "LaMatanza_SAE_Pill"
-    pillGui.ResetOnSpawn = false
-    pillGui.DisplayOrder = 100001
+    -- Floating [LM] MENU pill inside same single ScreenGui
     local pill = Instance.new("TextButton")
     pill.Position = UDim2.fromOffset(14, 44)
     pill.Size = UDim2.fromOffset(96, 26)
@@ -425,7 +399,7 @@ local function createUi(Compat, State, Game, Actions)
     pill.TextSize = 12
     pill.TextColor3 = LIME
     pill.Text = "[LM] MENU"
-    pill.Parent = pillGui
+    pill.Parent = gui
 
     local function setVisible(vis)
         cfg.menu_visible = vis
@@ -436,20 +410,13 @@ local function createUi(Compat, State, Game, Actions)
 
     selectTab("EGGS")
     Compat.mountGui(gui)
-    Compat.mountGui(pillGui)
     setVisible(cfg.menu_visible)
 
     return {
         gui = gui,
-        pillGui = pillGui,
         setVisible = setVisible,
-        setStatus = function(txt)
-            pcall(function() statusLbl.Text = txt end)
-        end,
-        destroy = function()
-            pcall(function() gui:Destroy() end)
-            pcall(function() pillGui:Destroy() end)
-        end,
+        setStatus = function(txt) pcall(function() statusLbl.Text = txt end) end,
+        destroy = function() pcall(function() gui:Destroy() end) end,
     }
 end
 

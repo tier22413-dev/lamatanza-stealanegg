@@ -1,5 +1,5 @@
 --!nonstrict
--- 04_esp.lua - 3-tier ESP (DrawingImmediate -> Drawing.new -> BillboardGui) + Watermark
+-- 04_esp.lua - Egg ESP (DrawingImmediate -> Drawing.new) + Watermark inside shared ScreenGui
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function createEspModule(Compat, State, Game)
@@ -10,8 +10,7 @@ local function createEspModule(Compat, State, Game)
 
     local paintConn = nil
     local drawPool = {}
-    local billboardMap = {}
-    local wmGui, wmLabel = nil, nil
+    local wmFrame, wmLabel = nil, nil
     local frameCounter, fpsClock = 0, os.clock()
 
     local function clearDrawPool()
@@ -21,13 +20,6 @@ local function createEspModule(Compat, State, Game)
             end)
         end
         table.clear(drawPool)
-    end
-
-    local function clearBillboards()
-        for _, bb in pairs(billboardMap) do
-            pcall(function() bb:Destroy() end)
-        end
-        table.clear(billboardMap)
     end
 
     local function getVisibleEggs()
@@ -54,20 +46,15 @@ local function createEspModule(Compat, State, Game)
         return out
     end
 
-    local function setupWatermark()
-        local sg = Instance.new("ScreenGui")
-        sg.Name = "LM_SAE_Watermark"
-        sg.ResetOnSpawn = false
-        sg.IgnoreGuiInset = true
-        sg.DisplayOrder = 99998
-
+    function V.attachWatermark(parentGui)
+        if not parentGui then return end
         local frame = Instance.new("Frame")
         frame.Position = UDim2.fromOffset(14, 14)
         frame.Size = UDim2.fromOffset(470, 24)
         frame.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
         frame.BorderSizePixel = 1
         frame.BorderColor3 = Color3.fromRGB(50, 50, 50)
-        frame.Parent = sg
+        frame.Parent = parentGui
 
         local bar = Instance.new("Frame")
         bar.Size = UDim2.new(1, 0, 0, 2)
@@ -86,14 +73,11 @@ local function createEspModule(Compat, State, Game)
         lbl.Text = "LA MATANZA // STEAL AN EGG"
         lbl.Parent = frame
 
-        Compat.mountGui(sg)
-        wmGui = sg
+        wmFrame = frame
         wmLabel = lbl
     end
 
     function V.init()
-        setupWatermark()
-
         local frameConn = RunService.RenderStepped:Connect(function()
             if not State.running then return end
             frameCounter = frameCounter + 1
@@ -103,9 +87,9 @@ local function createEspModule(Compat, State, Game)
                 frameCounter = 0
                 fpsClock = now
             end
-            if wmGui and wmLabel then
-                wmGui.Enabled = State.cfg.show_watermark == true
-                if wmGui.Enabled then
+            if wmFrame and wmLabel then
+                wmFrame.Visible = State.cfg.show_watermark == true
+                if wmFrame.Visible then
                     wmLabel.Text = string.format(
                         "LA MATANZA // STEAL AN EGG | %d FPS | $/s: %s | %s",
                         State.runtime.fps,
@@ -187,11 +171,7 @@ local function createEspModule(Compat, State, Game)
             paintConn = nil
         end
         clearDrawPool()
-        clearBillboards()
-        if wmGui then
-            pcall(function() wmGui:Destroy() end)
-            wmGui = nil
-        end
+        wmFrame, wmLabel = nil, nil
     end
 
     return V

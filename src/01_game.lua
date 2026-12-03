@@ -1,34 +1,23 @@
 --!nonstrict
--- 01_game.lua - Typed bridge to Steal An Egg modules, plots, eggs, rarities & safe TP
+-- 01_game.lua - Bridge to Steal An Egg modules + BAC-safe Humanoid:MoveTo navigator
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
-local function createGameBridge(Compat)
+local function createGameBridge(Compat, State)
     local G = {}
 
     local Players = Compat.service("Players")
     local Workspace = Compat.service("Workspace")
     local ReplicatedStorage = Compat.service("ReplicatedStorage")
+    local PathfindingService = nil
+    pcall(function() PathfindingService = Compat.service("PathfindingService") end)
 
     local lp = Players.LocalPlayer
 
     local RARITY_ORDER = {
-        Common = 1,
-        Uncommon = 2,
-        Rare = 3,
-        SuperRare = 4,
-        Epic = 5,
-        Legendary = 6,
-        Mythic = 7,
-        BrainrotGod = 8,
-        Cosmic = 9,
-        Secret = 10,
-        Titan = 11,
-        Rainbow = 12,
-        LightDark = 13,
-        Eternal = 14,
-        Divine = 15,
-        Transcendent = 16,
-        Limited = 17,
+        Common = 1, Uncommon = 2, Rare = 3, SuperRare = 4, Epic = 5,
+        Legendary = 6, Mythic = 7, BrainrotGod = 8, Cosmic = 9, Secret = 10,
+        Titan = 11, Rainbow = 12, LightDark = 13, Eternal = 14, Divine = 15,
+        Transcendent = 16, Limited = 17,
     }
 
     local RARITY_COLORS = {
@@ -125,17 +114,6 @@ local function createGameBridge(Compat)
         return char, hrp, hum
     end
 
-    function G.teleportTo(targetCFrame)
-        local _, hrp = G.getCharAndRoot()
-        if not hrp or not targetCFrame then return false end
-        local ok = pcall(function()
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.AssemblyAngularVelocity = Vector3.zero
-            hrp.CFrame = targetCFrame
-        end)
-        return ok
-    end
-
     function G.getSaveData()
         local Save = G.Save()
         if not Save then return nil end
@@ -162,29 +140,16 @@ local function createGameBridge(Compat)
     end
 
     function G.getMyPlot()
-        local ps = G.PlotState()
-        if ps and type(ps.ResolvePlot) == "function" then
-            local ok, plot = pcall(ps.ResolvePlot)
-            if ok and plot ~= nil then return plot end
-        end
         local slot = G.getMySlot()
         local plots = Workspace:FindFirstChild("Plots")
         if plots and slot ~= nil then
-            return plots:FindFirstChild(tostring(slot))
+            local found = plots:FindFirstChild(tostring(slot))
+            if found then return found end
         end
-        return nil
-    end
-
-    function G.getPlotSafeCFrame()
-        local plot = G.getMyPlot()
-        if not plot then return nil end
-        local center = plot:FindFirstChild("CenterPoint")
-        if center and center:IsA("BasePart") then
-            return center.CFrame + Vector3.new(0, 4, 0)
-        end
-        local spawn = plot:FindFirstChild("SpawnPoint")
-        if spawn and spawn:IsA("BasePart") then
-            return spawn.CFrame + Vector3.new(0, 4, 0)
+        local ps = G.PlotState()
+        if ps and type(ps.ResolvePlot) == "function" then
+            local ok, plot = pcall(ps.ResolvePlot)
+            if ok and typeof(plot) == "Instance" then return plot end
         end
         return nil
     end
@@ -200,14 +165,155 @@ local function createGameBridge(Compat)
         return (pa and pa:IsA("BasePart")) and pa or nil
     end
 
+    function G.getPlotSafePos()
+        local plot = G.getMyPlot()
+        if not plot then return nil end
+        local center = plot:FindFirstChild("CenterPoint")
+        if center and center:IsA("BasePart") then
+            return center.Position + Vector3.new(0, 2, 0)
+        end
+        local spawn = plot:FindFirstChild("SpawnPoint")
+        if spawn and spawn:IsA("BasePart") then
+            return spawn.Position + Vector3.new(0, 2, 0)
+        end
+        return nil
+    end
+
+    -- Gateway position right at StartArea / SeparationLine opening to avoid WallStartCollision
+    function G.getGatewayPos()
+        local world = Workspace:FindFirstChild("World")
+        local areas = world and world:FindFirstChild("Areas")
+        local sa = areas and areas:FindFirstChild("StartArea")
+        if sa and sa:IsA("BasePart") then
+            return sa.Position + Vector3.new(0, 2, 0)
+        end
+        local sep = areas and areas:FindFirstChild("SeparationLine")
+        if sep and sep:IsA("BasePart") then
+            return sep.Position + Vector3.new(0, 2, 0)
+        end
+        return Vector3.new(545, 68, -363)
+    end
+
+    function G.cancelMove()
+        State.moveCancelToken = State.moveCancelToken + 1
+        local _, hrp, hum = G.getCharAndRoot()
+        if hum and hrp then
+            pcall(function() hum:MoveTo(hrp.Position) end)
+        end
+    end
+
+    local function findNearbyGuardRoot(myPos, radius)
+        local world = Workspace:FindFirstChild("World")
+        local areas = world and world:FindFirstChild("Areas")
+        local ga = areas and areas:FindFirstChild("GuardAreas")
+        if not ga then return nil end
+        local bestPos, bestD = nil, radius
+        for _, area in ipairs(ga:GetChildren()) do
+            for _, d in ipairs(area:GetDescendants()) do
+                if d:IsA("BasePart") and d.Name == "HumanoidRootPart" then
+                    local dist = (Vector3.new(d.Position.X, 0, d.Position.Z) - Vector3.new(myPos.X, 0, myPos.Z)).Magnitude
+                    if dist < bestD then
+                        bestD = dist
+                        bestPos = d.Position
+                    end
+                end
+            end
+        end
+        return bestPos
+    end
+
+    -- Pure Humanoid:MoveTo navigation: ZERO CFrame writes, ZERO BodyMovers, 100% legit physics
+    function G.walkSegment(targetPos, reachDist, timeoutSec, dodgeGuards)
+        local myToken = State.moveCancelToken
+        local reach = reachDist or 6.5
+        local deadline = os.clock() + (timeoutSec or 25)
+        local lastProgPos = nil
+        local lastProgAt = os.clock()
+
+        while State.running and State.moveCancelToken == myToken and os.clock() < deadline do
+            local _, hrp, hum = G.getCharAndRoot()
+            if not hrp or not hum or hum.Health <= 0 then
+                return false, "no char"
+            end
+
+            local pos = hrp.Position
+            local flatDist = Vector3.new(targetPos.X - pos.X, 0, targetPos.Z - pos.Z).Magnitude
+            if flatDist <= reach then
+                return true, nil
+            end
+
+            local moveTarget = targetPos
+            if dodgeGuards then
+                local gPos = findNearbyGuardRoot(pos, 16)
+                if gPos then
+                    local away = Vector3.new(pos.X - gPos.X, 0, pos.Z - gPos.Z)
+                    local toGoal = Vector3.new(targetPos.X - pos.X, 0, targetPos.Z - pos.Z)
+                    local awayU = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+                    local goalU = toGoal.Magnitude > 0.1 and toGoal.Unit or Vector3.new(1, 0, 0)
+                    local steer = (goalU + awayU * 1.35)
+                    if steer.Magnitude > 0.1 then
+                        moveTarget = pos + steer.Unit * 18
+                    end
+                end
+            end
+
+            hum:MoveTo(moveTarget)
+
+            if not lastProgPos or (pos - lastProgPos).Magnitude > 2.0 then
+                lastProgPos = pos
+                lastProgAt = os.clock()
+            elseif (os.clock() - lastProgAt) > 0.75 then
+                hum.Jump = true
+                lastProgAt = os.clock()
+            end
+
+            task.wait(0.12)
+        end
+
+        return false, (State.moveCancelToken ~= myToken) and "cancelled" or "timeout"
+    end
+
+    -- Safe route across StartArea/SeparationLine gateway (avoids WallStartCollision)
+    function G.walkRoute(targetPos, reachDist, dodgeGuards)
+        local _, hrp = G.getCharAndRoot()
+        if not hrp then return false, "no char" end
+        local gw = G.getGatewayPos()
+        local myX = hrp.Position.X
+        local goalX = targetPos.X
+
+        -- Crossing between safe plot zone (X < gw.X - 5) and biome zone (X > gw.X + 5)
+        if (myX < gw.X - 5 and goalX > gw.X + 5) or (myX > gw.X + 5 and goalX < gw.X - 5) then
+            local okGw, errGw = G.walkSegment(gw, 10, 18, dodgeGuards)
+            if not okGw then return false, errGw end
+        end
+
+        -- Use PathfindingService if available for long/obstructed paths, else direct walkSegment
+        if PathfindingService and (hrp.Position - targetPos).Magnitude > 80 then
+            local path = PathfindingService:CreatePath({ AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true })
+            local okC = pcall(function() path:ComputeAsync(hrp.Position, targetPos) end)
+            if okC and path.Status == Enum.PathStatus.Success then
+                local wps = path:GetWaypoints()
+                for i = 2, #wps do
+                    if State.moveCancelToken == nil or not State.running then return false, "stopped" end
+                    local wp = wps[i]
+                    local okStep, errStep = G.walkSegment(wp.Position, (i == #wps) and (reachDist or 6.5) or 7, 10, dodgeGuards)
+                    if not okStep then return false, errStep end
+                end
+                return true, nil
+            end
+        end
+
+        return G.walkSegment(targetPos, reachDist or 6.5, 35, dodgeGuards)
+    end
+
     function G.getAssetMeta(category)
         local dir = G.Directory()
         if not dir or not category then
-            return { rarity = "Common", rank = 1, displayName = tostring(category or "Egg") }
+            return { rarity = "Common", rank = 1, displayName = tostring(category or "Egg"), color = G.rarityColor("Common") }
         end
         local entry = dir[category]
         if type(entry) ~= "table" then
-            return { rarity = "Common", rank = 1, displayName = tostring(category) }
+            return { rarity = "Common", rank = 1, displayName = tostring(category), color = G.rarityColor("Common") }
         end
         local rName = "Common"
         if type(entry.Rarity) == "table" then
@@ -270,7 +376,6 @@ local function createGameBridge(Compat)
                         mutText = mutText,
                         pos = pos,
                         cf = cf,
-                        state = tostring(rec.State or ""),
                     })
                 end
             end
@@ -313,7 +418,7 @@ local function createGameBridge(Compat)
         for _, m in ipairs(guardAreas:GetChildren()) do
             local okP, piv = pcall(function() return m:GetPivot() end)
             if okP and typeof(piv) == "CFrame" then
-                table.insert(out, { name = m.Name, cf = piv, pos = piv.Position })
+                table.insert(out, { name = m.Name, pos = piv.Position })
             end
         end
         table.sort(out, function(a, b) return a.pos.X < b.pos.X end)

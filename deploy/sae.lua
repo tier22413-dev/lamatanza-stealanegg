@@ -9,7 +9,7 @@ local __Modules = {}
 
 -- === MODULE: 00_compat ===
 __Modules["00_compat"] = (function()
--- 00_compat.lua - Potassium & Luau compatibility layer + config + state
+-- 00_compat.lua - Potassium & Luau compatibility layer + BAC-safe config + state
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local M = {}
@@ -102,30 +102,6 @@ function M.mountGui(gui)
     return nil
 end
 
-function M.touchPart(targetPart, rootPart)
-    if not targetPart or not rootPart then return false end
-    if type(firetouchinterest) == "function" then
-        local ok1 = pcall(firetouchinterest, targetPart, rootPart, 0)
-        pcall(firetouchinterest, targetPart, rootPart, 1)
-        if ok1 then return true end
-    end
-    return false
-end
-
-function M.triggerPrompt(prompt)
-    if not prompt then return false end
-    if type(fireproximityprompt) == "function" then
-        local ok = pcall(fireproximityprompt, prompt)
-        if ok then return true end
-    end
-    local okH = pcall(function()
-        prompt:InputHoldBegin()
-        task.wait(math.min(prompt.HoldDuration or 0.1, 0.35))
-        prompt:InputHoldEnd()
-    end)
-    return okH
-end
-
 function M.hasDrawingImmediate()
     return type(DrawingImmediate) == "table" and type(DrawingImmediate.GetPaint) == "function"
 end
@@ -149,8 +125,7 @@ function M.saveConfig(name, cfg)
     end
     local okE, json = pcall(function() return http:JSONEncode(cfg) end)
     if not okE or type(json) ~= "string" then return false end
-    local okW = pcall(writefile, cfgPath(name), json)
-    return okW
+    return pcall(writefile, cfgPath(name), json)
 end
 
 function M.loadConfig(name, targetCfg)
@@ -187,60 +162,49 @@ function M.defaultConfig()
         menu_visible = true,
         hotkey = "RightShift",
 
-        -- EGGS tab
+        -- EGGS (BAC-Safe: all start OFF, pure Humanoid:MoveTo navigation)
         auto_steal = false,
         steal_min_rarity = "Rare",
         steal_mutations_only = false,
         steal_min_scale = 0,
         steal_area_filter = "ALL",
-        steal_delay = 0.25,
+        dodge_guards = true,
         auto_place_eggs = false,
         auto_hatch_eggs = false,
 
-        -- BASE tab
-        auto_collect_coins = false,
-        auto_away_collect = true,
+        -- BASE
+        auto_away_collect = false,
         auto_treadmill = false,
         auto_wear_best = false,
-        wear_best_interval = 8,
+        wear_best_interval = 12,
         auto_upgrade_base = false,
         auto_upgrade_treadmill = false,
         cash_reserve = 0,
 
-        -- VISUALS tab
-        esp_eggs = true,
+        -- VISUALS
+        esp_eggs = false,
         esp_min_rarity = "Rare",
         esp_mutations_only = false,
         esp_max_distance = 5000,
-        esp_guards = false,
         show_watermark = true,
-
-        -- PLAYER tab
-        walkspeed_enabled = false,
-        walkspeed_value = 300,
-        jumppower_enabled = false,
-        jumppower_value = 80,
-        fly_enabled = false,
-        fly_speed = 180,
-        noclip = false,
-        anti_afk = true,
     }
 end
 
 function M.createState()
     return {
         running = true,
+        moveCancelToken = 0,
         cfg = M.defaultConfig(),
         connections = {},
         cleanupFns = {},
         runtime = {
-            status = "Idle",
+            status = "Idle (BAC-Safe Mode)",
             lastEggAction = "-",
             eggsStolen = 0,
             eggsHatched = 0,
             money = 0,
             moneyPerSec = 0,
-            speedPower = 0,
+            speedPower = "0",
             localSlot = nil,
             fieldEggCount = 0,
             ownedEggCount = 0,
@@ -254,36 +218,25 @@ end)()
 
 -- === MODULE: 01_game ===
 __Modules["01_game"] = (function()
--- 01_game.lua - Typed bridge to Steal An Egg modules, plots, eggs, rarities & safe TP
+-- 01_game.lua - Bridge to Steal An Egg modules + BAC-safe Humanoid:MoveTo navigator
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
-local function createGameBridge(Compat)
+local function createGameBridge(Compat, State)
     local G = {}
 
     local Players = Compat.service("Players")
     local Workspace = Compat.service("Workspace")
     local ReplicatedStorage = Compat.service("ReplicatedStorage")
+    local PathfindingService = nil
+    pcall(function() PathfindingService = Compat.service("PathfindingService") end)
 
     local lp = Players.LocalPlayer
 
     local RARITY_ORDER = {
-        Common = 1,
-        Uncommon = 2,
-        Rare = 3,
-        SuperRare = 4,
-        Epic = 5,
-        Legendary = 6,
-        Mythic = 7,
-        BrainrotGod = 8,
-        Cosmic = 9,
-        Secret = 10,
-        Titan = 11,
-        Rainbow = 12,
-        LightDark = 13,
-        Eternal = 14,
-        Divine = 15,
-        Transcendent = 16,
-        Limited = 17,
+        Common = 1, Uncommon = 2, Rare = 3, SuperRare = 4, Epic = 5,
+        Legendary = 6, Mythic = 7, BrainrotGod = 8, Cosmic = 9, Secret = 10,
+        Titan = 11, Rainbow = 12, LightDark = 13, Eternal = 14, Divine = 15,
+        Transcendent = 16, Limited = 17,
     }
 
     local RARITY_COLORS = {
@@ -380,17 +333,6 @@ local function createGameBridge(Compat)
         return char, hrp, hum
     end
 
-    function G.teleportTo(targetCFrame)
-        local _, hrp = G.getCharAndRoot()
-        if not hrp or not targetCFrame then return false end
-        local ok = pcall(function()
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.AssemblyAngularVelocity = Vector3.zero
-            hrp.CFrame = targetCFrame
-        end)
-        return ok
-    end
-
     function G.getSaveData()
         local Save = G.Save()
         if not Save then return nil end
@@ -417,29 +359,16 @@ local function createGameBridge(Compat)
     end
 
     function G.getMyPlot()
-        local ps = G.PlotState()
-        if ps and type(ps.ResolvePlot) == "function" then
-            local ok, plot = pcall(ps.ResolvePlot)
-            if ok and plot ~= nil then return plot end
-        end
         local slot = G.getMySlot()
         local plots = Workspace:FindFirstChild("Plots")
         if plots and slot ~= nil then
-            return plots:FindFirstChild(tostring(slot))
+            local found = plots:FindFirstChild(tostring(slot))
+            if found then return found end
         end
-        return nil
-    end
-
-    function G.getPlotSafeCFrame()
-        local plot = G.getMyPlot()
-        if not plot then return nil end
-        local center = plot:FindFirstChild("CenterPoint")
-        if center and center:IsA("BasePart") then
-            return center.CFrame + Vector3.new(0, 4, 0)
-        end
-        local spawn = plot:FindFirstChild("SpawnPoint")
-        if spawn and spawn:IsA("BasePart") then
-            return spawn.CFrame + Vector3.new(0, 4, 0)
+        local ps = G.PlotState()
+        if ps and type(ps.ResolvePlot) == "function" then
+            local ok, plot = pcall(ps.ResolvePlot)
+            if ok and typeof(plot) == "Instance" then return plot end
         end
         return nil
     end
@@ -455,14 +384,155 @@ local function createGameBridge(Compat)
         return (pa and pa:IsA("BasePart")) and pa or nil
     end
 
+    function G.getPlotSafePos()
+        local plot = G.getMyPlot()
+        if not plot then return nil end
+        local center = plot:FindFirstChild("CenterPoint")
+        if center and center:IsA("BasePart") then
+            return center.Position + Vector3.new(0, 2, 0)
+        end
+        local spawn = plot:FindFirstChild("SpawnPoint")
+        if spawn and spawn:IsA("BasePart") then
+            return spawn.Position + Vector3.new(0, 2, 0)
+        end
+        return nil
+    end
+
+    -- Gateway position right at StartArea / SeparationLine opening to avoid WallStartCollision
+    function G.getGatewayPos()
+        local world = Workspace:FindFirstChild("World")
+        local areas = world and world:FindFirstChild("Areas")
+        local sa = areas and areas:FindFirstChild("StartArea")
+        if sa and sa:IsA("BasePart") then
+            return sa.Position + Vector3.new(0, 2, 0)
+        end
+        local sep = areas and areas:FindFirstChild("SeparationLine")
+        if sep and sep:IsA("BasePart") then
+            return sep.Position + Vector3.new(0, 2, 0)
+        end
+        return Vector3.new(545, 68, -363)
+    end
+
+    function G.cancelMove()
+        State.moveCancelToken = State.moveCancelToken + 1
+        local _, hrp, hum = G.getCharAndRoot()
+        if hum and hrp then
+            pcall(function() hum:MoveTo(hrp.Position) end)
+        end
+    end
+
+    local function findNearbyGuardRoot(myPos, radius)
+        local world = Workspace:FindFirstChild("World")
+        local areas = world and world:FindFirstChild("Areas")
+        local ga = areas and areas:FindFirstChild("GuardAreas")
+        if not ga then return nil end
+        local bestPos, bestD = nil, radius
+        for _, area in ipairs(ga:GetChildren()) do
+            for _, d in ipairs(area:GetDescendants()) do
+                if d:IsA("BasePart") and d.Name == "HumanoidRootPart" then
+                    local dist = (Vector3.new(d.Position.X, 0, d.Position.Z) - Vector3.new(myPos.X, 0, myPos.Z)).Magnitude
+                    if dist < bestD then
+                        bestD = dist
+                        bestPos = d.Position
+                    end
+                end
+            end
+        end
+        return bestPos
+    end
+
+    -- Pure Humanoid:MoveTo navigation: ZERO CFrame writes, ZERO BodyMovers, 100% legit physics
+    function G.walkSegment(targetPos, reachDist, timeoutSec, dodgeGuards)
+        local myToken = State.moveCancelToken
+        local reach = reachDist or 6.5
+        local deadline = os.clock() + (timeoutSec or 25)
+        local lastProgPos = nil
+        local lastProgAt = os.clock()
+
+        while State.running and State.moveCancelToken == myToken and os.clock() < deadline do
+            local _, hrp, hum = G.getCharAndRoot()
+            if not hrp or not hum or hum.Health <= 0 then
+                return false, "no char"
+            end
+
+            local pos = hrp.Position
+            local flatDist = Vector3.new(targetPos.X - pos.X, 0, targetPos.Z - pos.Z).Magnitude
+            if flatDist <= reach then
+                return true, nil
+            end
+
+            local moveTarget = targetPos
+            if dodgeGuards then
+                local gPos = findNearbyGuardRoot(pos, 16)
+                if gPos then
+                    local away = Vector3.new(pos.X - gPos.X, 0, pos.Z - gPos.Z)
+                    local toGoal = Vector3.new(targetPos.X - pos.X, 0, targetPos.Z - pos.Z)
+                    local awayU = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+                    local goalU = toGoal.Magnitude > 0.1 and toGoal.Unit or Vector3.new(1, 0, 0)
+                    local steer = (goalU + awayU * 1.35)
+                    if steer.Magnitude > 0.1 then
+                        moveTarget = pos + steer.Unit * 18
+                    end
+                end
+            end
+
+            hum:MoveTo(moveTarget)
+
+            if not lastProgPos or (pos - lastProgPos).Magnitude > 2.0 then
+                lastProgPos = pos
+                lastProgAt = os.clock()
+            elseif (os.clock() - lastProgAt) > 0.75 then
+                hum.Jump = true
+                lastProgAt = os.clock()
+            end
+
+            task.wait(0.12)
+        end
+
+        return false, (State.moveCancelToken ~= myToken) and "cancelled" or "timeout"
+    end
+
+    -- Safe route across StartArea/SeparationLine gateway (avoids WallStartCollision)
+    function G.walkRoute(targetPos, reachDist, dodgeGuards)
+        local _, hrp = G.getCharAndRoot()
+        if not hrp then return false, "no char" end
+        local gw = G.getGatewayPos()
+        local myX = hrp.Position.X
+        local goalX = targetPos.X
+
+        -- Crossing between safe plot zone (X < gw.X - 5) and biome zone (X > gw.X + 5)
+        if (myX < gw.X - 5 and goalX > gw.X + 5) or (myX > gw.X + 5 and goalX < gw.X - 5) then
+            local okGw, errGw = G.walkSegment(gw, 10, 18, dodgeGuards)
+            if not okGw then return false, errGw end
+        end
+
+        -- Use PathfindingService if available for long/obstructed paths, else direct walkSegment
+        if PathfindingService and (hrp.Position - targetPos).Magnitude > 80 then
+            local path = PathfindingService:CreatePath({ AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true })
+            local okC = pcall(function() path:ComputeAsync(hrp.Position, targetPos) end)
+            if okC and path.Status == Enum.PathStatus.Success then
+                local wps = path:GetWaypoints()
+                for i = 2, #wps do
+                    if State.moveCancelToken == nil or not State.running then return false, "stopped" end
+                    local wp = wps[i]
+                    local okStep, errStep = G.walkSegment(wp.Position, (i == #wps) and (reachDist or 6.5) or 7, 10, dodgeGuards)
+                    if not okStep then return false, errStep end
+                end
+                return true, nil
+            end
+        end
+
+        return G.walkSegment(targetPos, reachDist or 6.5, 35, dodgeGuards)
+    end
+
     function G.getAssetMeta(category)
         local dir = G.Directory()
         if not dir or not category then
-            return { rarity = "Common", rank = 1, displayName = tostring(category or "Egg") }
+            return { rarity = "Common", rank = 1, displayName = tostring(category or "Egg"), color = G.rarityColor("Common") }
         end
         local entry = dir[category]
         if type(entry) ~= "table" then
-            return { rarity = "Common", rank = 1, displayName = tostring(category) }
+            return { rarity = "Common", rank = 1, displayName = tostring(category), color = G.rarityColor("Common") }
         end
         local rName = "Common"
         if type(entry.Rarity) == "table" then
@@ -525,7 +595,6 @@ local function createGameBridge(Compat)
                         mutText = mutText,
                         pos = pos,
                         cf = cf,
-                        state = tostring(rec.State or ""),
                     })
                 end
             end
@@ -568,7 +637,7 @@ local function createGameBridge(Compat)
         for _, m in ipairs(guardAreas:GetChildren()) do
             local okP, piv = pcall(function() return m:GetPivot() end)
             if okP and typeof(piv) == "CFrame" then
-                table.insert(out, { name = m.Name, cf = piv, pos = piv.Position })
+                table.insert(out, { name = m.Name, pos = piv.Position })
             end
         end
         table.sort(out, function(a, b) return a.pos.X < b.pos.X end)
@@ -583,7 +652,7 @@ end)()
 
 -- === MODULE: 02_eggs ===
 __Modules["02_eggs"] = (function()
--- 02_eggs.lua - Auto Steal, Auto Place & Auto Hatch for Steal An Egg
+-- 02_eggs.lua - BAC-Safe Auto Steal, Auto Place & Auto Hatch (Humanoid:MoveTo only)
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function createEggsModule(Compat, State, Game)
@@ -649,48 +718,47 @@ local function createEggsModule(Compat, State, Game)
         if not es or type(es.CarryFieldEgg) ~= "function" then
             return false, "no EggState"
         end
-        local safeCF = Game.getPlotSafeCFrame()
-        if not safeCF then
+        local safePos = Game.getPlotSafePos()
+        if not safePos then
             return false, "no Plot"
         end
 
         busySteal = true
-        State.runtime.status = "Stealing: " .. egg.displayName
+        local dodge = State.cfg.dodge_guards == true
         local okAll, success, reason = pcall(function()
             local carry = type(es.ReadCarryState) == "function" and es.ReadCarryState() or nil
             if carry and carry.IsCarrying then
-                Game.teleportTo(safeCF)
-                task.wait(0.2)
-                return false, "already carrying"
+                State.runtime.status = "Returning carried egg..."
+                Game.walkRoute(safePos, 8, dodge)
+                return false, "returned existing egg"
             end
 
-            Game.teleportTo(CFrame.new(egg.pos + Vector3.new(0, 3.5, 0)))
+            State.runtime.status = "Walking to " .. egg.displayName .. " (" .. egg.areaId .. ")"
+            local okWalk, errWalk = Game.walkRoute(egg.pos, 6.5, dodge)
+            if not okWalk then
+                return false, tostring(errWalk or "walk failed")
+            end
+
             task.wait(0.08)
-
             local slotKey = resolveSlotKey(egg)
-            local okCarry, err = es.CarryFieldEgg(egg.uid, slotKey)
-            Game.teleportTo(safeCF)
-
+            local okCarry, errCarry = es.CarryFieldEgg(egg.uid, slotKey)
             if not okCarry then
-                return false, tostring(err or "denied")
+                return false, tostring(errCarry or "carry denied")
             end
 
-            -- Wait briefly for server redeem zone (PetArea / plot) to convert carried egg -> inventory
-            local deadline = os.clock() + 1.5
+            State.runtime.status = "Carrying " .. egg.displayName .. " -> Base"
+            Game.walkRoute(safePos, 8, dodge)
+
+            local deadline = os.clock() + 3.0
             while os.clock() < deadline and State.running do
-                task.wait(0.12)
                 local st = type(es.ReadCarryState) == "function" and es.ReadCarryState() or nil
-                if not st or not st.IsCarrying then
-                    break
-                end
-                -- Gentle nudge inside PetArea if server checks movement/touch
+                if not st or not st.IsCarrying then break end
                 local plot = Game.getMyPlot()
                 local pa = Game.getPetAreaPart(plot)
                 if pa then
-                    Game.teleportTo(pa.CFrame + Vector3.new(0, 3.5, 0))
-                else
-                    Game.teleportTo(safeCF)
+                    Game.walkSegment(pa.Position + Vector3.new(0, 2, 0), 6, 3, false)
                 end
+                task.wait(0.15)
             end
             return true, nil
         end)
@@ -702,6 +770,7 @@ local function createEggsModule(Compat, State, Game)
         if success then
             State.runtime.eggsStolen = State.runtime.eggsStolen + 1
             State.runtime.lastEggAction = string.format("Stole %s (%s)", egg.displayName, egg.rarity)
+            State.runtime.status = "Idle (BAC-Safe)"
         end
         return success == true, reason
     end
@@ -709,12 +778,13 @@ local function createEggsModule(Compat, State, Game)
     local function computeLocalSpot(plot, existingEggs)
         local center = plot:FindFirstChild("CenterPoint")
         local pa = Game.getPetAreaPart(plot)
-        if not center or not center:IsA("BasePart") then return nil end
+        if not center or not center:IsA("BasePart") then return nil, nil end
         if not pa then
             gridIdx = (gridIdx + 1) % 16
             local col = gridIdx % 4
             local row = math.floor(gridIdx / 4)
-            return CFrame.new(-12 + col * 8, 0, -12 + row * 8)
+            local lcf = CFrame.new(-12 + col * 8, 0, -12 + row * 8)
+            return lcf, (center.CFrame * lcf).Position
         end
 
         local spanX = math.max(8, pa.Size.X - 10)
@@ -741,50 +811,64 @@ local function createEggsModule(Compat, State, Game)
                 end
             end
             if not occupied then
-                return localCF
+                return localCF, worldPos
             end
         end
-        return center.CFrame:ToObjectSpace(pa.CFrame)
+        return center.CFrame:ToObjectSpace(pa.CFrame), pa.Position
     end
 
     function E.placeUnplacedStep()
+        if busySteal then return 0 end
         local es = Game.EggState()
         local plot = Game.getMyPlot()
         if not es or not plot then return 0 end
 
         local owned = Game.getMyOwnedEggs()
         State.runtime.ownedEggCount = #owned
-        local planted = 0
 
         for _, oe in ipairs(owned) do
             if not oe.placed then
-                local spot = computeLocalSpot(plot, owned)
-                if spot then
+                local spotCF, worldPos = computeLocalSpot(plot, owned)
+                if spotCF and worldPos then
+                    local _, hrp = Game.getCharAndRoot()
+                    if hrp and (hrp.Position - worldPos).Magnitude > 22 then
+                        Game.walkRoute(worldPos, 14, false)
+                    end
                     pcall(es.WearEggTool, oe.uid)
-                    task.wait(0.08)
-                    local okP = pcall(es.PlantEgg, oe.uid, spot, 0)
+                    task.wait(0.25)
+                    local okP = pcall(es.PlantEgg, oe.uid, spotCF, 0)
                     if okP then
-                        planted = planted + 1
                         State.runtime.lastEggAction = "Placed " .. oe.category
-                        task.wait(0.15)
-                        break -- plant 1 per step so state syncs cleanly
+                        return 1
                     end
                 end
+                break
             end
         end
-        return planted
+        return 0
     end
 
     function E.hatchReadyStep()
+        if busySteal then return 0 end
         local es = Game.EggState()
+        local plot = Game.getMyPlot()
         if not es then return 0 end
+        local center = plot and plot:FindFirstChild("CenterPoint")
         local owned = Game.getMyOwnedEggs()
         local hatched = 0
+
         for _, oe in ipairs(owned) do
             if oe.placed and oe.ready then
+                if center and center:IsA("BasePart") and oe.placement and typeof(oe.placement.LocalCFrame) == "CFrame" then
+                    local eggPos = (center.CFrame * oe.placement.LocalCFrame).Position
+                    local _, hrp = Game.getCharAndRoot()
+                    if hrp and (hrp.Position - eggPos).Magnitude > 14 then
+                        Game.walkRoute(eggPos, 10, false)
+                    end
+                end
                 local okB, bRes = pcall(es.BeginHatch, oe.uid)
                 if okB and bRes then
-                    task.wait(0.12)
+                    task.wait(0.25)
                     local okF, fRes = pcall(es.FinishHatch, oe.uid)
                     if okF and fRes then
                         hatched = hatched + 1
@@ -792,7 +876,7 @@ local function createEggsModule(Compat, State, Game)
                         State.runtime.lastEggAction = "Hatched " .. oe.category
                     end
                 end
-                task.wait(0.15)
+                task.wait(0.4)
             end
         end
         return hatched
@@ -806,22 +890,22 @@ local function createEggsModule(Compat, State, Game)
 
     function E.step(cfg)
         local now = os.clock()
-        if cfg.auto_steal and not busySteal and (now - lastStealAt) >= math.max(0.15, tonumber(cfg.steal_delay) or 0.25) then
+        if cfg.auto_steal and not busySteal and (now - lastStealAt) >= 0.5 then
             lastStealAt = now
             local target = E.pickBestEgg(cfg, false)
             if target then
                 E.stealEgg(target)
             else
-                State.runtime.status = "Waiting matching egg"
+                State.runtime.status = "Scanning eggs..."
             end
         end
 
-        if cfg.auto_place_eggs and (now - lastPlaceAt) >= 0.8 then
+        if cfg.auto_place_eggs and not busySteal and (now - lastPlaceAt) >= 1.2 then
             lastPlaceAt = now
             E.placeUnplacedStep()
         end
 
-        if cfg.auto_hatch_eggs and (now - lastHatchAt) >= 0.8 then
+        if cfg.auto_hatch_eggs and not busySteal and (now - lastHatchAt) >= 1.2 then
             lastHatchAt = now
             E.hatchReadyStep()
         end
@@ -835,76 +919,17 @@ end)()
 
 -- === MODULE: 03_base ===
 __Modules["03_base"] = (function()
--- 03_base.lua - Auto Collect Coins, Treadmill, WearBest, Base/Treadmill Upgrades
+-- 03_base.lua - BAC-Safe Away Collect, Treadmill, WearBest & Upgrades (NO remote touch abuse)
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function createBaseModule(Compat, State, Game)
     local B = {}
 
-    local Workspace = Compat.service("Workspace")
-    local lastCollectAt = 0
     local lastAwayAt = 0
     local lastWearBestAt = 0
     local lastUpgradeAt = 0
     local lastTreadmillAt = 0
     local treadmillActive = false
-
-    local SKIP_TOUCH_PARENTS = {
-        PlotUpgrade = true,
-        TreadmillUpgrade = true,
-        EventBoard = true,
-        TreadmillBottom = true,
-    }
-
-    local function isInsideUpgradeOrBoard(inst)
-        local p = inst.Parent
-        while p and p ~= Workspace do
-            if SKIP_TOUCH_PARENTS[p.Name] then
-                return true
-            end
-            p = p.Parent
-        end
-        return false
-    end
-
-    function B.collectCoinsNow()
-        local _, hrp = Game.getCharAndRoot()
-        local plot = Game.getMyPlot()
-        if not hrp or not plot then return 0 end
-
-        local touched = 0
-        for _, d in ipairs(plot:GetDescendants()) do
-            if d:IsA("TouchTransmitter") and d.Parent and d.Parent:IsA("BasePart") then
-                if not isInsideUpgradeOrBoard(d.Parent) then
-                    if Compat.touchPart(d.Parent, hrp) then
-                        touched = touched + 1
-                    end
-                end
-            end
-        end
-
-        -- Also check ClientRenderedAssets / ActivePets touch pads inside our PetArea X/Z bounds
-        local pa = Game.getPetAreaPart(plot)
-        if pa then
-            local lp = Game.getLocalPlayer()
-            local uidPrefix = lp and (tostring(lp.UserId) .. "_") or ""
-            local cra = Workspace:FindFirstChild("ClientRenderedAssets")
-            if cra then
-                for _, item in ipairs(cra:GetChildren()) do
-                    if uidPrefix ~= "" and string.sub(item.Name, 1, #uidPrefix) == uidPrefix then
-                        for _, d in ipairs(item:GetDescendants()) do
-                            if d:IsA("TouchTransmitter") and d.Parent and d.Parent:IsA("BasePart") then
-                                if Compat.touchPart(d.Parent, hrp) then
-                                    touched = touched + 1
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        return touched
-    end
 
     function B.collectAwayEarnings()
         local rem = Game.Remotes()
@@ -944,9 +969,20 @@ local function createBaseModule(Compat, State, Game)
             B.stopTreadmill()
             return
         end
+        if treadmillActive then return end
+
         local now = os.clock()
-        if (now - lastTreadmillAt) < 3.5 then return end
+        if (now - lastTreadmillAt) < 5.0 then return end
         lastTreadmillAt = now
+
+        -- Walk near our TreadmillBottom before invoking AskWearStill
+        local plot = Game.getMyPlot()
+        local tb = plot and plot:FindFirstChild("TreadmillBottom")
+        local _, hrp = Game.getCharAndRoot()
+        if tb and tb:IsA("BasePart") and hrp and (hrp.Position - tb.Position).Magnitude > 14 then
+            Game.walkRoute(tb.Position + Vector3.new(0, 2, 0), 8, false)
+        end
+
         if rem.Treadmill.AskWearStill then
             local ok, res = pcall(function()
                 return rem.Treadmill.AskWearStill:InvokeServer()
@@ -1013,24 +1049,19 @@ local function createBaseModule(Compat, State, Game)
         local now = os.clock()
         B.refreshRuntimeStats()
 
-        if cfg.auto_collect_coins and (now - lastCollectAt) >= 1.0 then
-            lastCollectAt = now
-            B.collectCoinsNow()
-        end
-
-        if cfg.auto_away_collect and (now - lastAwayAt) >= 5.0 then
+        if cfg.auto_away_collect and (now - lastAwayAt) >= 8.0 then
             lastAwayAt = now
             B.collectAwayEarnings()
         end
 
         treadmillStep(cfg.auto_treadmill)
 
-        if cfg.auto_wear_best and (now - lastWearBestAt) >= math.max(2, tonumber(cfg.wear_best_interval) or 8) then
+        if cfg.auto_wear_best and (now - lastWearBestAt) >= math.max(5, tonumber(cfg.wear_best_interval) or 12) then
             lastWearBestAt = now
             B.wearBestNow()
         end
 
-        if (cfg.auto_upgrade_base or cfg.auto_upgrade_treadmill) and (now - lastUpgradeAt) >= 1.5 then
+        if (cfg.auto_upgrade_base or cfg.auto_upgrade_treadmill) and (now - lastUpgradeAt) >= 2.0 then
             lastUpgradeAt = now
             local data = Game.getSaveData()
             if data then
@@ -1049,7 +1080,7 @@ end)()
 
 -- === MODULE: 04_esp ===
 __Modules["04_esp"] = (function()
--- 04_esp.lua - 3-tier ESP (DrawingImmediate -> Drawing.new -> BillboardGui) + Watermark
+-- 04_esp.lua - Egg ESP (DrawingImmediate -> Drawing.new) + Watermark inside shared ScreenGui
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function createEspModule(Compat, State, Game)
@@ -1060,8 +1091,7 @@ local function createEspModule(Compat, State, Game)
 
     local paintConn = nil
     local drawPool = {}
-    local billboardMap = {}
-    local wmGui, wmLabel = nil, nil
+    local wmFrame, wmLabel = nil, nil
     local frameCounter, fpsClock = 0, os.clock()
 
     local function clearDrawPool()
@@ -1071,13 +1101,6 @@ local function createEspModule(Compat, State, Game)
             end)
         end
         table.clear(drawPool)
-    end
-
-    local function clearBillboards()
-        for _, bb in pairs(billboardMap) do
-            pcall(function() bb:Destroy() end)
-        end
-        table.clear(billboardMap)
     end
 
     local function getVisibleEggs()
@@ -1104,20 +1127,15 @@ local function createEspModule(Compat, State, Game)
         return out
     end
 
-    local function setupWatermark()
-        local sg = Instance.new("ScreenGui")
-        sg.Name = "LM_SAE_Watermark"
-        sg.ResetOnSpawn = false
-        sg.IgnoreGuiInset = true
-        sg.DisplayOrder = 99998
-
+    function V.attachWatermark(parentGui)
+        if not parentGui then return end
         local frame = Instance.new("Frame")
         frame.Position = UDim2.fromOffset(14, 14)
         frame.Size = UDim2.fromOffset(470, 24)
         frame.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
         frame.BorderSizePixel = 1
         frame.BorderColor3 = Color3.fromRGB(50, 50, 50)
-        frame.Parent = sg
+        frame.Parent = parentGui
 
         local bar = Instance.new("Frame")
         bar.Size = UDim2.new(1, 0, 0, 2)
@@ -1136,14 +1154,11 @@ local function createEspModule(Compat, State, Game)
         lbl.Text = "LA MATANZA // STEAL AN EGG"
         lbl.Parent = frame
 
-        Compat.mountGui(sg)
-        wmGui = sg
+        wmFrame = frame
         wmLabel = lbl
     end
 
     function V.init()
-        setupWatermark()
-
         local frameConn = RunService.RenderStepped:Connect(function()
             if not State.running then return end
             frameCounter = frameCounter + 1
@@ -1153,9 +1168,9 @@ local function createEspModule(Compat, State, Game)
                 frameCounter = 0
                 fpsClock = now
             end
-            if wmGui and wmLabel then
-                wmGui.Enabled = State.cfg.show_watermark == true
-                if wmGui.Enabled then
+            if wmFrame and wmLabel then
+                wmFrame.Visible = State.cfg.show_watermark == true
+                if wmFrame.Visible then
                     wmLabel.Text = string.format(
                         "LA MATANZA // STEAL AN EGG | %d FPS | $/s: %s | %s",
                         State.runtime.fps,
@@ -1237,11 +1252,7 @@ local function createEspModule(Compat, State, Game)
             paintConn = nil
         end
         clearDrawPool()
-        clearBillboards()
-        if wmGui then
-            pcall(function() wmGui:Destroy() end)
-            wmGui = nil
-        end
+        wmFrame, wmLabel = nil, nil
     end
 
     return V
@@ -1252,7 +1263,7 @@ end)()
 
 -- === MODULE: 05_ui ===
 __Modules["05_ui"] = (function()
--- 05_ui.lua - LA MATANZA GameSense/Skeet UI for Steal An Egg
+-- 05_ui.lua - Single-ScreenGui LA MATANZA GameSense/Skeet UI (BAC-Safe)
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function createUi(Compat, State, Game, Actions)
@@ -1260,10 +1271,8 @@ local function createUi(Compat, State, Game, Actions)
     local Workspace = Compat.service("Workspace")
     local cfg = State.cfg
 
-    local prev = Compat.findExistingGui("LaMatanza_SAE_UI")
+    local prev = Compat.findExistingGui("LM_Overlay_Root")
     if prev then pcall(function() prev:Destroy() end) end
-    local prevPill = Compat.findExistingGui("LaMatanza_SAE_Pill")
-    if prevPill then pcall(function() prevPill:Destroy() end) end
 
     local LIME = Color3.fromRGB(123, 194, 21)
     local BG_MAIN = Color3.fromRGB(20, 20, 20)
@@ -1274,7 +1283,7 @@ local function createUi(Compat, State, Game, Actions)
     local TXT_DIM = Color3.fromRGB(155, 155, 155)
 
     local gui = Instance.new("ScreenGui")
-    gui.Name = "LaMatanza_SAE_UI"
+    gui.Name = "LM_Overlay_Root"
     gui.ResetOnSpawn = false
     gui.IgnoreGuiInset = true
     gui.DisplayOrder = 100000
@@ -1293,7 +1302,6 @@ local function createUi(Compat, State, Game, Actions)
     main.BorderColor3 = BORDER
     main.Parent = gui
 
-    -- Rainbow Skeet top bar
     local topBar = Instance.new("Frame")
     topBar.Size = UDim2.new(1, 0, 0, 3)
     topBar.BorderSizePixel = 0
@@ -1307,7 +1315,6 @@ local function createUi(Compat, State, Game, Actions)
     })
     grad.Parent = topBar
 
-    -- Header (draggable)
     local header = Instance.new("Frame")
     header.Position = UDim2.fromOffset(0, 3)
     header.Size = UDim2.new(1, 0, 0, 30)
@@ -1323,7 +1330,7 @@ local function createUi(Compat, State, Game, Actions)
     title.TextSize = 13
     title.TextXAlignment = Enum.TextXAlignment.Left
     title.TextColor3 = LIME
-    title.Text = "LA MATANZA // dev h4h4hh4h4hh4  |  STEAL AN EGG"
+    title.Text = "LA MATANZA // STEAL AN EGG (BAC-SAFE)"
     title.Parent = header
 
     local closeBtn = Instance.new("TextButton")
@@ -1337,7 +1344,6 @@ local function createUi(Compat, State, Game, Actions)
     closeBtn.Text = "X"
     closeBtn.Parent = header
 
-    -- Dragging logic
     do
         local dragging, dragStart, startPos = false, Vector2.zero, main.Position
         header.InputBegan:Connect(function(inp)
@@ -1360,7 +1366,6 @@ local function createUi(Compat, State, Game, Actions)
         end))
     end
 
-    -- Tab bar
     local tabBar = Instance.new("Frame")
     tabBar.Position = UDim2.fromOffset(0, 33)
     tabBar.Size = UDim2.new(1, 0, 0, 28)
@@ -1390,16 +1395,13 @@ local function createUi(Compat, State, Game, Actions)
     statusLbl.TextSize = 11
     statusLbl.TextXAlignment = Enum.TextXAlignment.Left
     statusLbl.TextColor3 = TXT_DIM
-    statusLbl.Text = "Ready"
+    statusLbl.Text = "BAC-Safe Mode Ready"
     statusLbl.Parent = main
 
-    local pages = {}
-    local tabBtns = {}
+    local pages, tabBtns = {}, {}
 
     local function selectTab(name)
-        for tName, page in pairs(pages) do
-            page.Visible = (tName == name)
-        end
+        for tName, page in pairs(pages) do page.Visible = (tName == name) end
         for tName, btn in pairs(tabBtns) do
             btn.TextColor3 = (tName == name) and LIME or TXT_DIM
             btn.BackgroundColor3 = (tName == name) and BG_MAIN or BG_PANEL
@@ -1483,9 +1485,7 @@ local function createUi(Compat, State, Game, Actions)
         lbl.Text = label
         lbl.Parent = row
 
-        local function sync()
-            box.BackgroundColor3 = cfg[key] and LIME or BG_PANEL
-        end
+        local function sync() box.BackgroundColor3 = cfg[key] and LIME or BG_PANEL end
         sync()
         row.MouseButton1Click:Connect(function()
             cfg[key] = not cfg[key]
@@ -1505,9 +1505,7 @@ local function createUi(Compat, State, Game, Actions)
         row.TextColor3 = TXT
         row.Parent = parent
 
-        local function sync()
-            row.Text = "  " .. label .. ": " .. tostring(cfg[key])
-        end
+        local function sync() row.Text = "  " .. label .. ": " .. tostring(cfg[key]) end
         sync()
         row.MouseButton1Click:Connect(function()
             local opts = type(options) == "function" and options() or options
@@ -1560,9 +1558,7 @@ local function createUi(Compat, State, Game, Actions)
         plus.Text = "+"
         plus.Parent = row
 
-        local function sync()
-            lbl.Text = label .. ": " .. tostring(cfg[key])
-        end
+        local function sync() lbl.Text = label .. ": " .. tostring(cfg[key]) end
         sync()
         minus.MouseButton1Click:Connect(function()
             cfg[key] = math.clamp((tonumber(cfg[key]) or 0) - step, minV, maxV)
@@ -1590,12 +1586,13 @@ local function createUi(Compat, State, Game, Actions)
     local tabEggs = makeTab("EGGS")
     local tabBase = makeTab("BASE")
     local tabVis = makeTab("VISUALS")
-    local tabPlr = makeTab("PLAYER")
+    local tabNav = makeTab("NAV")
     local tabCfg = makeTab("CONFIG")
 
     -- EGGS TAB
-    addSection(tabEggs, "Auto Steal Field Eggs")
+    addSection(tabEggs, "Legit Walk Auto Steal (BAC-Safe)")
     addToggle(tabEggs, "Auto Steal Matching Eggs", "auto_steal")
+    addToggle(tabEggs, "Dodge Guards While Walking", "dodge_guards")
     addCycle(tabEggs, "Min Rarity", "steal_min_rarity", Game.RARITY_LIST)
     addToggle(tabEggs, "Only Mutated Eggs", "steal_mutations_only")
     addStepper(tabEggs, "Min Scale", "steal_min_scale", 0.5, 0, 20)
@@ -1607,25 +1604,24 @@ local function createUi(Compat, State, Game, Actions)
     addSection(tabEggs, "Base Incubator")
     addToggle(tabEggs, "Auto Place Unplaced Eggs", "auto_place_eggs")
     addToggle(tabEggs, "Auto Hatch Ready Eggs", "auto_hatch_eggs")
-    addButton(tabEggs, "Steal Best Egg Now", false, Actions.stealBestNow)
+    addButton(tabEggs, "Walk & Steal Best Egg Now", false, Actions.stealBestNow)
     addButton(tabEggs, "Place 1 Egg Now", false, Actions.placeOneNow)
     addButton(tabEggs, "Hatch Ready Eggs Now", false, Actions.hatchNow)
 
     -- BASE TAB
     addSection(tabBase, "Money & Pets")
-    addToggle(tabBase, "Auto Collect Plot Coins", "auto_collect_coins")
     addToggle(tabBase, "Auto Collect Offline Money", "auto_away_collect")
     addToggle(tabBase, "Auto Equip Best Pets (WearBest)", "auto_wear_best")
-    addStepper(tabBase, "WearBest Interval (s)", "wear_best_interval", 2, 2, 60)
+    addStepper(tabBase, "WearBest Interval (s)", "wear_best_interval", 2, 5, 60)
     addSection(tabBase, "Speed & Upgrades")
     addToggle(tabBase, "Auto Train Treadmill", "auto_treadmill", function(on)
         if not on then Actions.stopTreadmill() end
     end)
     addToggle(tabBase, "Auto Upgrade Base", "auto_upgrade_base")
     addToggle(tabBase, "Auto Upgrade Treadmill", "auto_upgrade_treadmill")
-    addButton(tabBase, "Collect Coins Now", false, Actions.collectNow)
+    addButton(tabBase, "Collect Offline Money Now", false, Actions.collectAwayNow)
     addButton(tabBase, "Equip Best Pets Now", false, Actions.wearBestNow)
-    addButton(tabBase, "Teleport To My Plot", false, Actions.tpMyPlot)
+    addButton(tabBase, "Walk To My Plot", false, Actions.walkMyPlot)
 
     -- VISUALS TAB
     addSection(tabVis, "Field Egg ESP")
@@ -1635,20 +1631,13 @@ local function createUi(Compat, State, Game, Actions)
     addStepper(tabVis, "ESP Max Distance", "esp_max_distance", 500, 500, 15000)
     addToggle(tabVis, "Show Watermark", "show_watermark")
 
-    -- PLAYER TAB
-    addSection(tabPlr, "Movement & Utility")
-    addToggle(tabPlr, "Override WalkSpeed", "walkspeed_enabled")
-    addStepper(tabPlr, "WalkSpeed", "walkspeed_value", 50, 16, 2000)
-    addToggle(tabPlr, "Override JumpPower", "jumppower_enabled")
-    addStepper(tabPlr, "JumpPower", "jumppower_value", 10, 50, 400)
-    addToggle(tabPlr, "Fly (WASD + Space/Ctrl)", "fly_enabled")
-    addStepper(tabPlr, "Fly Speed", "fly_speed", 30, 30, 1000)
-    addToggle(tabPlr, "Noclip", "noclip")
-    addToggle(tabPlr, "Anti-AFK", "anti_afk")
-    addSection(tabPlr, "Biome Teleports")
+    -- NAV TAB (Safe Humanoid:MoveTo routes — zero instant CFrame snaps)
+    addSection(tabNav, "Safe Walk Navigation")
+    addButton(tabNav, "STOP WALKING NOW", true, Actions.stopWalking)
+    addButton(tabNav, "Walk -> My Plot", false, Actions.walkMyPlot)
     for _, area in ipairs(Game.getAreasList()) do
-        addButton(tabPlr, "TP -> " .. area.name, false, function()
-            Game.teleportTo(CFrame.new(area.pos + Vector3.new(0, 6, 0)))
+        addButton(tabNav, "Walk -> " .. area.name, false, function()
+            Game.walkRoute(area.pos + Vector3.new(0, 2, 0), 8, cfg.dodge_guards)
         end)
     end
 
@@ -1664,11 +1653,7 @@ local function createUi(Compat, State, Game, Actions)
     end)
     addButton(tabCfg, "UNLOAD SCRIPT COMPLETELY", true, Actions.unload)
 
-    -- Floating [LM] MENU pill (mobile + quick toggle)
-    local pillGui = Instance.new("ScreenGui")
-    pillGui.Name = "LaMatanza_SAE_Pill"
-    pillGui.ResetOnSpawn = false
-    pillGui.DisplayOrder = 100001
+    -- Floating [LM] MENU pill inside same single ScreenGui
     local pill = Instance.new("TextButton")
     pill.Position = UDim2.fromOffset(14, 44)
     pill.Size = UDim2.fromOffset(96, 26)
@@ -1678,7 +1663,7 @@ local function createUi(Compat, State, Game, Actions)
     pill.TextSize = 12
     pill.TextColor3 = LIME
     pill.Text = "[LM] MENU"
-    pill.Parent = pillGui
+    pill.Parent = gui
 
     local function setVisible(vis)
         cfg.menu_visible = vis
@@ -1689,20 +1674,13 @@ local function createUi(Compat, State, Game, Actions)
 
     selectTab("EGGS")
     Compat.mountGui(gui)
-    Compat.mountGui(pillGui)
     setVisible(cfg.menu_visible)
 
     return {
         gui = gui,
-        pillGui = pillGui,
         setVisible = setVisible,
-        setStatus = function(txt)
-            pcall(function() statusLbl.Text = txt end)
-        end,
-        destroy = function()
-            pcall(function() gui:Destroy() end)
-            pcall(function() pillGui:Destroy() end)
-        end,
+        setStatus = function(txt) pcall(function() statusLbl.Text = txt end) end,
+        destroy = function() pcall(function() gui:Destroy() end) end,
     }
 end
 
@@ -1711,7 +1689,7 @@ end)()
 
 -- === MODULE: 06_main ===
 __Modules["06_main"] = (function()
--- 06_main.lua - Entrypoint & runtime orchestrator for LA MATANZA // Steal An Egg
+-- 06_main.lua - BAC-Safe Entrypoint & Orchestrator for LA MATANZA // Steal An Egg
 -- Brand: LA MATANZA // dev h4h4hh4h4hh4
 
 local function bootstrap(Modules)
@@ -1722,14 +1700,10 @@ local function bootstrap(Modules)
         pcall(env.LaMatanzaSAE.Unload)
     end
 
-    local RunService = Compat.service("RunService")
     local UIS = Compat.service("UserInputService")
-    local Workspace = Compat.service("Workspace")
-    local VirtualUser = nil
-    pcall(function() VirtualUser = Compat.service("VirtualUser") end)
 
     local State = Compat.createState()
-    local Game = Modules["01_game"](Compat)
+    local Game = Modules["01_game"](Compat, State)
     local Eggs = Modules["02_eggs"](Compat, State, Game)
     local Base = Modules["03_base"](Compat, State, Game)
     local Esp = Modules["04_esp"](Compat, State, Game)
@@ -1738,25 +1712,15 @@ local function bootstrap(Modules)
     State.cfg.menu_visible = true
 
     local ui = nil
-    local flyBV, flyBG = nil, nil
-
-    local function clearFly()
-        if flyBV then pcall(function() flyBV:Destroy() end); flyBV = nil end
-        if flyBG then pcall(function() flyBG:Destroy() end); flyBG = nil end
-        local _, _, hum = Game.getCharAndRoot()
-        if hum then pcall(function() hum.PlatformStand = false end) end
-    end
 
     local function unloadAll()
         if not State.running then return end
         State.running = false
         State.cfg.auto_steal = false
         State.cfg.auto_treadmill = false
-        State.cfg.fly_enabled = false
-        State.cfg.noclip = false
 
+        pcall(Game.cancelMove)
         pcall(Base.stopTreadmill)
-        pcall(clearFly)
         pcall(Esp.cleanup)
 
         for _, conn in ipairs(State.connections) do
@@ -1789,26 +1753,29 @@ local function bootstrap(Modules)
             local n = Eggs.hatchReadyStep()
             if ui then ui.setStatus("Hatched " .. tostring(n) .. " egg(s)") end
         end,
-        collectNow = function()
-            local n = Base.collectCoinsNow()
-            Base.collectAwayEarnings()
-            if ui then ui.setStatus("Touched " .. tostring(n) .. " pad(s)") end
+        collectAwayNow = function()
+            local ok = Base.collectAwayEarnings()
+            if ui then ui.setStatus(ok and "Collected offline cash!" or "No offline cash pending") end
         end,
         wearBestNow = function()
             local ok = Base.wearBestNow()
             if ui then ui.setStatus(ok and "Equipped best pets!" or "WearBest failed") end
         end,
         stopTreadmill = Base.stopTreadmill,
-        tpMyPlot = function()
-            local cf = Game.getPlotSafeCFrame()
-            if cf then Game.teleportTo(cf) end
+        stopWalking = function()
+            Game.cancelMove()
+            if ui then ui.setStatus("Movement cancelled") end
+        end,
+        walkMyPlot = function()
+            local pos = Game.getPlotSafePos()
+            if pos then Game.walkRoute(pos, 8, State.cfg.dodge_guards) end
         end,
     }
 
-    Esp.init()
     ui = Modules["05_ui"](Compat, State, Game, Actions)
+    Esp.attachWatermark(ui.gui)
+    Esp.init()
 
-    -- Hotkey toggle
     table.insert(State.connections, UIS.InputBegan:Connect(function(inp, gp)
         if gp then return end
         local want = tostring(State.cfg.hotkey or "RightShift")
@@ -1817,77 +1784,10 @@ local function bootstrap(Modules)
         end
     end))
 
-    -- Anti-AFK
-    local lp = Game.getLocalPlayer()
-    if lp then
-        table.insert(State.connections, lp.Idled:Connect(function()
-            if State.running and State.cfg.anti_afk and VirtualUser then
-                pcall(function()
-                    VirtualUser:CaptureController()
-                    VirtualUser:ClickButton2(Vector2.new(0, 0))
-                end)
-            end
-        end))
-    end
-
-    -- Movement / Fly / Noclip loop
-    table.insert(State.connections, RunService.Stepped:Connect(function()
-        if not State.running then return end
-        local char, hrp, hum = Game.getCharAndRoot()
-        if not char or not hrp or not hum then return end
-
-        if State.cfg.walkspeed_enabled then
-            hum.WalkSpeed = tonumber(State.cfg.walkspeed_value) or 300
-        end
-        if State.cfg.jumppower_enabled then
-            hum.UseJumpPower = true
-            hum.JumpPower = tonumber(State.cfg.jumppower_value) or 80
-        end
-
-        if State.cfg.noclip then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end
-
-        if State.cfg.fly_enabled then
-            if not flyBV or flyBV.Parent ~= hrp then
-                clearFly()
-                local bv = Instance.new("BodyVelocity")
-                bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-                bv.Velocity = Vector3.zero
-                bv.Parent = hrp
-                local bg = Instance.new("BodyGyro")
-                bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
-                bg.P = 9e4
-                bg.CFrame = hrp.CFrame
-                bg.Parent = hrp
-                flyBV, flyBG = bv, bg
-                hum.PlatformStand = true
-            end
-            local cam = Workspace.CurrentCamera
-            if cam and flyBV and flyBG then
-                local dir = Vector3.zero
-                if UIS:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.CFrame.LookVector end
-                if UIS:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.CFrame.LookVector end
-                if UIS:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.CFrame.RightVector end
-                if UIS:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.CFrame.RightVector end
-                if UIS:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, 1, 0) end
-                if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir = dir - Vector3.new(0, 1, 0) end
-                local spd = tonumber(State.cfg.fly_speed) or 180
-                flyBV.Velocity = (dir.Magnitude > 0) and (dir.Unit * spd) or Vector3.zero
-                flyBG.CFrame = cam.CFrame
-            end
-        elseif flyBV then
-            clearFly()
-        end
-    end))
-
-    -- Background automation loops (never block RenderStepped)
     task.spawn(function()
         while State.running do
             pcall(Eggs.step, State.cfg)
-            task.wait(0.15)
+            task.wait(0.2)
         end
     end)
 
@@ -1904,7 +1804,7 @@ local function bootstrap(Modules)
                     State.runtime.lastEggAction
                 ))
             end
-            task.wait(0.4)
+            task.wait(0.5)
         end
     end)
 

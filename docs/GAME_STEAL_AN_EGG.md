@@ -1,22 +1,19 @@
-# Steal An Egg — Análisis Técnico Verificado (Probes 1–5)
+# Steal An Egg — Análisis Técnico & Seguridad Anti-Cheat (Probes 1–AC2)
 
 - **Nombre**: Steal An Egg (`and Collect Rare Pets`)
 - **PlaceId**: `107778070777162` | **UniverseId**: `10563114921`
+- **CheaterServer**: `80978566387592` (`ReplicatedStorage.Shared.Modules.Environment`)
 
-## Contratos Verificados en Cliente
-- **Huevos en campo (`ReplicatedStorage.Client.EggState`)**:
-  - `EggState.ReadFieldEggs().Records` contiene todos los huevos vivos con `Uid`, `AreaId`, `NestId`, `AssetCategory`, `AssetScale`, `Mutations`, `BottomCFrame`, `BoundsCFrame`, `State`.
-  - `EggState.CarryFieldEgg(uid, slotKey)` invoca `RF/EggWorld/AskFieldEggCarry` (`{ Uid, FirstAreaSlotKey }`). Para huevos de la primera área (`AreaEggSlotIdentity.LooksLikeFirstAreaUid(uid)`), se pasa `AreaEggSlotIdentity.SlotKey(AreaId, NestId)`.
-  - Al volver a la zona segura / `PetArea` del plot propio, el servidor redime el huevo al inventario (`RE/EggWorld/FieldEggRedeemVerdict`).
-- **Plantado e Incubación (`EggState` + `EggPlacementController`)**:
-  - `EggState.ReadOwnerEggs(lp.UserId)` lista los huevos propios; `EggState.IsReadyToHatch(uid)` indica si está listo.
-  - `EggState.WearEggTool(uid)` → `EggState.PlantEgg(uid, localCF, 0)` donde `localCF = plot.CenterPoint.CFrame:ToObjectSpace(CFrame.new(worldPos))`.
-  - `EggState.BeginHatch(uid)` (`RF/EggWorld/AskHatch`) → `EggState.FinishHatch(uid)` (`RF/EggWorld/AskFinishHatch`).
-- **Base, Pets y Progresión (`PlotState`, `Save`, `Remotes`)**:
-  - `PlotState.ResolveLocalSlot()` / `PlotState.ResolvePlot()` resuelve el plot propio (`Workspace.Plots[slot]` con `CenterPoint`, `ToUpdate.PetArea`, `TreadmillBottom`, `SpawnPoint`).
-  - `Remotes.Haul.WearBest:InvokeServer()` equipa los mejores pets.
-  - `Remotes.AwayEarnings.AskCollect:InvokeServer()` cobra `PendingOfflineMoney`.
-  - `Remotes.Treadmill.AskWearStill:InvokeServer()` / `AskDoff:InvokeServer()` / `AskTierRaise:InvokeServer(id)`.
-  - `Remotes.Homestead.AskBaseTierRaise:FireServer()` sube de nivel la base.
-- **Anti-TP (`ObbyAntiTPClientController`)**:
-  - Solo vigila la región `MonsterEventMap` / `AnticheatSuspendedRegion`, no el mapa principal.
+## Arquitectura Anti-Cheat Detectada (`CODE BAC-4512` & CheatRun)
+1. **BAC (`bac.observer`) + Error 267 (`CODE BAC-4512`)**:
+   - Penaliza teleports instantáneos (`hrp.CFrame = ...`), `BodyVelocity` / `BodyGyro` / `LinearVelocity` inyectados en el personaje, cambios forzados de `WalkSpeed` / `JumpPower` fuera de `WalkSpeedGovernor`, `Noclip` sobre partes del personaje (`FixCollisions` ya gestiona colisiones) y `firetouchinterest` a distancia.
+2. **CheatRun / Strikes (`CmdrClient.Commands.testCheatRun`, `addStrike`, `getStrikes`)**:
+   - Mide `Ground covered per walkspeed`: superar **2x** tu `WalkSpeed` legítima dispara `SustainedOverspeed` durante los robos de huevos y acumula strikes rumbo a `CheaterServer` (`80978566387592`).
+3. **Barreras (`SafeZoneBarriers`, `GuardAreaGeometry`)**:
+   - `WallStartCollision` bloquea atajos rectos entre la zona segura y los biomas; todo cruce debe pasar por la apertura `StartArea` / `SeparationLine` (`X ~ 545, Z ~ -363`).
+
+## Reglas de Ingeniería Aplicadas (BAC-Safe)
+- **Navegación 100% física (`Humanoid:MoveTo` + `PathfindingService`)**: cero `hrp.CFrame = ...`, cero `BodyMovers`, cero cambios a `WalkSpeed`/`JumpPower`/`CanCollide`.
+- **Ruteo inteligente**: cruza siempre por `StartArea`/`SeparationLine` y esquiva guardias cercanos (`GuardAreas`) ajustando el vector de `MoveTo`.
+- **Proximidad real antes de invocar remotos**: camina a `<= 6.5` studs del huevo antes de `CarryFieldEgg`, y a su `PetArea` / `TreadmillBottom` antes de plantar/eclosionar/entrenar.
+- **Un único `ScreenGui` en `gethui()`** con toggles en `false` por defecto.
