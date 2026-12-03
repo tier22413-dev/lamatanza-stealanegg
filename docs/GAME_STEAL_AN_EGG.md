@@ -1,17 +1,22 @@
-# Steal An Egg — Análisis del Juego
+# Steal An Egg — Análisis Técnico Verificado (Probes 1–5)
 
 - **Nombre**: Steal An Egg (`and Collect Rare Pets`)
 - **PlaceId**: `107778070777162` | **UniverseId**: `10563114921`
 
-## Loop Principal Documentado
-1. **Robar huevos en biomas**: entrar a biomas (`Forest`, `Abyss Ocean`, `Alien`, `Tundra`, etc.), agarrar huevos (`E` / `ProximityPrompt`) esquivando guardias NPC y llevarlos a tu base/corral (`pen`).
-2. **Incubación y ciclo de 5 min**: los huevos incuban en tu base; cada 5 minutos hay un reset (~4m50s activo + 10s de noche/reset con **30x velocidad de incubación**). Huevos `Secret` / `Eternal` / `Divine` disparan anuncio en el server.
-3. **Tamaño, Peso y Mutaciones**: los $/s del pet escalan con rareza, tamaño/peso del huevo y mutaciones (naturales o aplicadas).
-4. **Velocidad y Progresión**: `Speed` (entrenamiento en `Treadmill` + `Trails`) desbloquea biomas avanzados y permite escapar de los guardias.
-5. **Base, Pets y Fuse Machine**: recolectar cash pasivo de los pets equipados, expandir slots de base/corral y fusionar 3 pets iguales en la `Fuse Machine`.
-
-## Qué debe confirmar `probe.lua` en vivo
-- Estructura exacta de bases/plots del jugador y cómo se identifica "tu base".
-- Dónde spawnean los huevos en `Workspace`, qué atributos/propiedades traen (rareza, peso, tamaño, mutación, bioma).
-- Cómo funcionan los guardias (¿hitbox `Touched`, distancia, `Humanoid`, raycast?) y las puertas de velocidad de cada bioma.
-- Remotos exactos en `ReplicatedStorage` para: recoger huevo, depositar en base, eclosionar, recolectar cash, entrenar en treadmill, comprar upgrades/slots, fusionar pets.
+## Contratos Verificados en Cliente
+- **Huevos en campo (`ReplicatedStorage.Client.EggState`)**:
+  - `EggState.ReadFieldEggs().Records` contiene todos los huevos vivos con `Uid`, `AreaId`, `NestId`, `AssetCategory`, `AssetScale`, `Mutations`, `BottomCFrame`, `BoundsCFrame`, `State`.
+  - `EggState.CarryFieldEgg(uid, slotKey)` invoca `RF/EggWorld/AskFieldEggCarry` (`{ Uid, FirstAreaSlotKey }`). Para huevos de la primera área (`AreaEggSlotIdentity.LooksLikeFirstAreaUid(uid)`), se pasa `AreaEggSlotIdentity.SlotKey(AreaId, NestId)`.
+  - Al volver a la zona segura / `PetArea` del plot propio, el servidor redime el huevo al inventario (`RE/EggWorld/FieldEggRedeemVerdict`).
+- **Plantado e Incubación (`EggState` + `EggPlacementController`)**:
+  - `EggState.ReadOwnerEggs(lp.UserId)` lista los huevos propios; `EggState.IsReadyToHatch(uid)` indica si está listo.
+  - `EggState.WearEggTool(uid)` → `EggState.PlantEgg(uid, localCF, 0)` donde `localCF = plot.CenterPoint.CFrame:ToObjectSpace(CFrame.new(worldPos))`.
+  - `EggState.BeginHatch(uid)` (`RF/EggWorld/AskHatch`) → `EggState.FinishHatch(uid)` (`RF/EggWorld/AskFinishHatch`).
+- **Base, Pets y Progresión (`PlotState`, `Save`, `Remotes`)**:
+  - `PlotState.ResolveLocalSlot()` / `PlotState.ResolvePlot()` resuelve el plot propio (`Workspace.Plots[slot]` con `CenterPoint`, `ToUpdate.PetArea`, `TreadmillBottom`, `SpawnPoint`).
+  - `Remotes.Haul.WearBest:InvokeServer()` equipa los mejores pets.
+  - `Remotes.AwayEarnings.AskCollect:InvokeServer()` cobra `PendingOfflineMoney`.
+  - `Remotes.Treadmill.AskWearStill:InvokeServer()` / `AskDoff:InvokeServer()` / `AskTierRaise:InvokeServer(id)`.
+  - `Remotes.Homestead.AskBaseTierRaise:FireServer()` sube de nivel la base.
+- **Anti-TP (`ObbyAntiTPClientController`)**:
+  - Solo vigila la región `MonsterEventMap` / `AnticheatSuspendedRegion`, no el mapa principal.
